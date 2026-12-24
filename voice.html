@@ -181,9 +181,13 @@
       } catch (err) {}
     }
 
-    function speakText(text) {
+    function speakText(text, clearInput = false) {
       const trimmed = text.trim();
       if (!trimmed || !window.speechSynthesis) return;
+
+      if (clearInput) {
+        textInput.value = '';
+      }
 
       finalLog.textContent = trimmed;
       window.speechSynthesis.cancel();
@@ -217,13 +221,13 @@
     }
 
     speakBtn.onclick = () => {
-      speakText(textInput.value);
+      speakText(textInput.value, true);
     };
 
     textInput.onkeydown = (e) => {
       if (e.key === 'Enter' && !e.isComposing) {
         e.preventDefault();
-        speakText(textInput.value);
+        speakText(textInput.value, true);
       }
     };
 
@@ -285,7 +289,7 @@
 
         if (newFinalText.trim()) {
           interimLog.textContent = '';
-          speakText(newFinalText);
+          speakText(newFinalText, false);
         }
       };
 
