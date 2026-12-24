@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="UTF-8"><title>超軽量ボイチェン</title></head>
+<body style="font-family: sans-serif; padding: 20px;">
+  <h2>🎤 話した言葉を即座に読み上げ</h2>
+  <button id="btn" style="font-size: 18px; padding: 10px 20px;">開始する</button>
+  <p id="status">待機中...</p>
+  <p id="log" style="font-size: 20px; font-weight: bold;"></p>
+
+  <script>
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SpeechRecognition();
+    rec.lang = 'ja-JP';
+    rec.continuous = true;
+
+    const btn = document.getElementById('btn');
+    const status = document.getElementById('status');
+    const log = document.getElementById('log');
+    let running = false;
+
+    btn.onclick = () => {
+      if (!running) {
+        rec.start();
+        running = true;
+        btn.textContent = '停止する';
+        status.textContent = '🎤 聞き取り中...（イヤホン推奨）';
+      } else {
+        rec.stop();
+        running = false;
+        btn.textContent = '開始する';
+        status.textContent = '停止しました';
+      }
+    };
+
+    rec.onresult = (e) => {
+      const text = e.results[e.results.length - 1][0].transcript;
+      log.textContent = text;
+      const uttr = new SpeechSynthesisUtterance(text);
+      uttr.lang = 'ja-JP';
+      uttr.pitch = 1.2; // 声の高さ（0.5〜2.0で調整可）
+      uttr.rate = 1.1;  // 話す速さ
+      speechSynthesis.speak(uttr);
+    };
+
+    rec.onend = () => { if (running) rec.start(); };
+  </script>
+</body>
+</html>
