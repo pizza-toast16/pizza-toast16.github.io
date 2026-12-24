@@ -3,106 +3,265 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>超軽量ボイチェン（改良版）</title>
+  <title>超軽量ボイチェン（入力デバイス選択＋音声＆テキスト）</title>
 </head>
 <body style="font-family: sans-serif; padding: 20px; max-width: 640px; margin: 0 auto;">
-  <h2>🎤 話した言葉を即座に読み上げ</h2>
-  <button id="btn" style="font-size: 18px; padding: 10px 20px; cursor: pointer;">開始する</button>
+  <h2>🎤 音声＆テキスト読み上げ</h2>
+
+  <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+    <button id="btn" style="font-size: 18px; padding: 10px 20px; cursor: pointer;">マイク開始</button>
+    <button id="stopSpeakBtn" style="font-size: 16px; padding: 10px 16px; cursor: pointer;">読み上げ停止</button>
+  </div>
   <p id="status" style="color: #444;">待機中...</p>
+
+  <div style="margin-top: 12px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; display: grid; gap: 10px;">
+    <div>
+      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+        <label for="audioInput" style="font-size: 14px; font-weight: bold;">入力デバイス（マイク）:</label>
+        <select id="audioInput" style="flex: 1; min-width: 200px; font-size: 14px; padding: 6px;">
+          <option value="">既定のマイク</option>
+        </select>
+        <button id="refreshDevicesBtn" type="button" style="font-size: 13px; padding: 6px 10px; cursor: pointer;">再取得</button>
+      </div>
+      <div id="deviceHint" style="font-size: 12px; color: #666; margin-top: 4px;">
+        ※ マイク名が出ない場合は、一度マイク許可を出すと一覧が表示されやすくなります。
+      </div>
+    </div>
+
+    <div style="font-size: 13px; color: #555;">
+      <strong>出力デバイス（スピーカー/イヤホン）:</strong> ブラウザの読み上げ機能はOS・ブラウザの既定の出力先を使用します（Web Speech APIの仕様上、ページ内での個別指定には非対応です）。
+    </div>
+  </div>
+
+  <div style="margin-top: 12px; display: flex; gap: 20px; flex-wrap: wrap;">
+    <label>
+      声の高さ（pitch）: <span id="pitchVal">1.2</span>
+      <input id="pitch" type="range" min="0.5" max="2.0" step="0.1" value="1.2">
+    </label>
+    <label>
+      話す速さ（rate）: <span id="rateVal">1.1</span>
+      <input id="rate" type="range" min="0.5" max="2.0" step="0.1" value="1.1">
+    </label>
+  </div>
+
+  <div style="margin-top: 16px; padding: 12px; border: 1px solid #ccc; border-radius: 8px;">
+    <label for="textInput" style="display: block; font-size: 14px; font-weight: bold; margin-bottom: 6px;">
+      テキスト入力（Enter またはボタンで読み上げ）
+    </label>
+    <div style="display: flex; gap: 8px;">
+      <input id="textInput" type="text" placeholder="ここに読ませたい文字を入力..."
+        style="flex: 1; font-size: 16px; padding: 8px 10px;">
+      <button id="speakBtn" style="font-size: 16px; padding: 8px 16px; cursor: pointer;">読み上げ</button>
+    </div>
+  </div>
 
   <div style="margin-top: 16px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; min-height: 80px;">
     <div style="font-size: 12px; color: #666;">確定したテキスト（読み上げ対象）</div>
     <p id="finalLog" style="font-size: 20px; font-weight: bold; margin: 6px 0 12px;"></p>
 
-    <div style="font-size: 12px; color: #666;">認識中の途中経過</div>
+    <div style="font-size: 12px; color: #666;">音声認識の途中経過</div>
     <p id="interimLog" style="font-size: 16px; color: #777; margin: 6px 0 0;"></p>
   </div>
 
   <script>
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const btn = document.getElementById('btn');
+    const stopSpeakBtn = document.getElementById('stopSpeakBtn');
+    const speakBtn = document.getElementById('speakBtn');
+    const textInput = document.getElementById('textInput');
+    const audioInputSelect = document.getElementById('audioInput');
+    const refreshDevicesBtn = document.getElementById('refreshDevicesBtn');
+    const deviceHint = document.getElementById('deviceHint');
+    const pitchInput = document.getElementById('pitch');
+    const rateInput = document.getElementById('rate');
+    const pitchVal = document.getElementById('pitchVal');
+    const rateVal = document.getElementById('rateVal');
     const status = document.getElementById('status');
     const finalLog = document.getElementById('finalLog');
     const interimLog = document.getElementById('interimLog');
 
-    if (!SpeechRecognition || !window.speechSynthesis) {
-      status.textContent = 'このブラウザは音声認識または音声読み上げに対応していません（Chrome / Edge をお試しください）。';
+    let running = false;
+    let speaking = false;
+    let restartTimer = null;
+    let rec = null;
+    let monitorStream = null;
+
+    pitchInput.oninput = () => { pitchVal.textContent = pitchInput.value; };
+    rateInput.oninput = () => { rateVal.textContent = rateInput.value; };
+
+    async function refreshInputDevices(requestPermissionIfNeeded = false) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+        deviceHint.textContent = 'この環境ではマイク一覧を取得できません。';
+        return;
+      }
+
+      try {
+        if (requestPermissionIfNeeded && navigator.mediaDevices.getUserMedia) {
+          const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          tempStream.getTracks().forEach((t) => t.stop());
+        }
+
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const inputs = devices.filter((d) => d.kind === 'audioinput');
+        const prevValue = audioInputSelect.value;
+
+        audioInputSelect.innerHTML = '<option value="">既定のマイク</option>';
+        inputs.forEach((mic, idx) => {
+          const opt = document.createElement('option');
+          opt.value = mic.deviceId;
+          opt.textContent = mic.label || `マイク ${idx + 1}`;
+          audioInputSelect.appendChild(opt);
+        });
+
+        if ([...audioInputSelect.options].some((o) => o.value === prevValue)) {
+          audioInputSelect.value = prevValue;
+        }
+
+        const hasLabels = inputs.some((d) => d.label);
+        deviceHint.textContent = hasLabels
+          ? 'マイクを選択すると、選択した入力デバイスを優先して使います。'
+          : 'マイク名を表示するには、一度「マイク開始」または「再取得」でマイク許可を行ってください。';
+      } catch (err) {
+        deviceHint.textContent = 'マイク一覧の取得に失敗しました（マイク許可を確認してください）。';
+      }
+    }
+
+    async function updateSelectedMicStream() {
+      if (monitorStream) {
+        monitorStream.getTracks().forEach((t) => t.stop());
+        monitorStream = null;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+
+      const selectedId = audioInputSelect.value;
+      const constraints = selectedId
+        ? { audio: { deviceId: { exact: selectedId } } }
+        : { audio: true };
+
+      try {
+        monitorStream = await navigator.mediaDevices.getUserMedia(constraints);
+        await refreshInputDevices(false);
+      } catch (err) {
+        status.textContent = '選択したマイクを開けませんでした。既定のマイクか設定を確認してください。';
+      }
+    }
+
+    function stopMonitorStream() {
+      if (monitorStream) {
+        monitorStream.getTracks().forEach((t) => t.stop());
+        monitorStream = null;
+      }
+    }
+
+    refreshDevicesBtn.onclick = () => refreshInputDevices(true);
+
+    audioInputSelect.onchange = async () => {
+      if (running) {
+        await updateSelectedMicStream();
+        if (rec && !speaking) {
+          try { rec.stop(); } catch (err) {}
+          restartTimer = setTimeout(safeStart, 150);
+        }
+      }
+    };
+
+    function clearRestartTimer() {
+      if (restartTimer) {
+        clearTimeout(restartTimer);
+        restartTimer = null;
+      }
+    }
+
+    function safeStart() {
+      clearRestartTimer();
+      if (!rec || !running || speaking) return;
+      try {
+        rec.start();
+        status.textContent = '🎤 聞き取り中...（イヤホン推奨）';
+      } catch (err) {}
+    }
+
+    function speakText(text) {
+      const trimmed = text.trim();
+      if (!trimmed || !window.speechSynthesis) return;
+
+      finalLog.textContent = trimmed;
+      window.speechSynthesis.cancel();
+      speaking = true;
+      clearRestartTimer();
+
+      if (rec) {
+        try { rec.stop(); } catch (err) {}
+      }
+
+      const uttr = new SpeechSynthesisUtterance(trimmed);
+      uttr.lang = 'ja-JP';
+      uttr.pitch = parseFloat(pitchInput.value);
+      uttr.rate = parseFloat(rateInput.value);
+
+      const finishSpeak = () => {
+        speaking = false;
+        if (running) {
+          status.textContent = '🎤 聞き取り再開準備中...';
+          restartTimer = setTimeout(safeStart, 200);
+        } else {
+          status.textContent = '待機中...';
+        }
+      };
+
+      uttr.onend = finishSpeak;
+      uttr.onerror = finishSpeak;
+
+      status.textContent = '🔊 読み上げ中...';
+      window.speechSynthesis.speak(uttr);
+    }
+
+    speakBtn.onclick = () => {
+      speakText(textInput.value);
+    };
+
+    textInput.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        speakText(textInput.value);
+      }
+    };
+
+    stopSpeakBtn.onclick = () => {
+      window.speechSynthesis.cancel();
+      speaking = false;
+      if (running) {
+        restartTimer = setTimeout(safeStart, 150);
+      } else {
+        status.textContent = '読み上げを停止しました';
+      }
+    };
+
+    if (!SpeechRecognition) {
       btn.disabled = true;
+      status.textContent = '音声認識は非対応ブラウザですが、テキスト読み上げは使えます。';
     } else {
-      const rec = new SpeechRecognition();
+      rec = new SpeechRecognition();
       rec.lang = 'ja-JP';
       rec.continuous = true;
       rec.interimResults = true;
 
-      let running = false;
-      let speaking = false;
-      let restartTimer = null;
-
-      function clearRestartTimer() {
-        if (restartTimer) {
-          clearTimeout(restartTimer);
-          restartTimer = null;
-        }
-      }
-
-      function safeStart() {
-        clearRestartTimer();
-        if (!running || speaking) return;
-        try {
-          rec.start();
-          status.textContent = '🎤 聞き取り中...（イヤホン推奨）';
-        } catch (err) {
-          // すでに開始済みの場合などの例外を無視
-        }
-      }
-
-      function speakText(text) {
-        const trimmed = text.trim();
-        if (!trimmed) return;
-
-        window.speechSynthesis.cancel();
-        speaking = true;
-        clearRestartTimer();
-        try {
-          rec.stop();
-        } catch (err) {}
-
-        const uttr = new SpeechSynthesisUtterance(trimmed);
-        uttr.lang = 'ja-JP';
-        uttr.pitch = 1.2; // 声の高さ（0.5〜2.0で調整可）
-        uttr.rate = 1.1;  // 話す速さ
-
-        const finishSpeak = () => {
-          speaking = false;
-          if (running) {
-            status.textContent = '🎤 聞き取り再開準備中...';
-            restartTimer = setTimeout(safeStart, 200);
-          }
-        };
-
-        uttr.onend = finishSpeak;
-        uttr.onerror = finishSpeak;
-
-        status.textContent = '🔊 読み上げ中...';
-        window.speechSynthesis.speak(uttr);
-      }
-
-      btn.onclick = () => {
+      btn.onclick = async () => {
         if (!running) {
           running = true;
-          btn.textContent = '停止する';
+          btn.textContent = 'マイク停止';
           finalLog.textContent = '';
           interimLog.textContent = '';
+          await updateSelectedMicStream();
           safeStart();
         } else {
           running = false;
           speaking = false;
           clearRestartTimer();
           window.speechSynthesis.cancel();
-          try {
-            rec.stop();
-          } catch (err) {}
-          btn.textContent = '開始する';
+          try { rec.stop(); } catch (err) {}
+          stopMonitorStream();
+          btn.textContent = 'マイク開始';
           status.textContent = '停止しました';
         }
       };
@@ -125,7 +284,6 @@
         interimLog.textContent = interimText;
 
         if (newFinalText.trim()) {
-          finalLog.textContent = newFinalText.trim();
           interimLog.textContent = '';
           speakText(newFinalText);
         }
@@ -134,7 +292,8 @@
       rec.onerror = (e) => {
         if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
           running = false;
-          btn.textContent = '開始する';
+          stopMonitorStream();
+          btn.textContent = 'マイク開始';
           status.textContent = 'マイクの使用が許可されていません。ブラウザの設定を確認してください。';
         } else if (e.error === 'no-speech') {
           status.textContent = '無音が続いています。マイクに向かって話しかけてみてください。';
@@ -148,6 +307,11 @@
           restartTimer = setTimeout(safeStart, 150);
         }
       };
+    }
+
+    refreshInputDevices(false);
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', () => refreshInputDevices(false));
     }
   </script>
 </body>
