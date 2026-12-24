@@ -1,48 +1,154 @@
 <!DOCTYPE html>
 <html lang="ja">
-<head><meta charset="UTF-8"><title>超軽量ボイチェン</title></head>
-<body style="font-family: sans-serif; padding: 20px;">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>超軽量ボイチェン（改良版）</title>
+</head>
+<body style="font-family: sans-serif; padding: 20px; max-width: 640px; margin: 0 auto;">
   <h2>🎤 話した言葉を即座に読み上げ</h2>
-  <button id="btn" style="font-size: 18px; padding: 10px 20px;">開始する</button>
-  <p id="status">待機中...</p>
-  <p id="log" style="font-size: 20px; font-weight: bold;"></p>
+  <button id="btn" style="font-size: 18px; padding: 10px 20px; cursor: pointer;">開始する</button>
+  <p id="status" style="color: #444;">待機中...</p>
+
+  <div style="margin-top: 16px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; min-height: 80px;">
+    <div style="font-size: 12px; color: #666;">確定したテキスト（読み上げ対象）</div>
+    <p id="finalLog" style="font-size: 20px; font-weight: bold; margin: 6px 0 12px;"></p>
+
+    <div style="font-size: 12px; color: #666;">認識中の途中経過</div>
+    <p id="interimLog" style="font-size: 16px; color: #777; margin: 6px 0 0;"></p>
+  </div>
 
   <script>
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const rec = new SpeechRecognition();
-    rec.lang = 'ja-JP';
-    rec.continuous = true;
-
     const btn = document.getElementById('btn');
     const status = document.getElementById('status');
-    const log = document.getElementById('log');
-    let running = false;
+    const finalLog = document.getElementById('finalLog');
+    const interimLog = document.getElementById('interimLog');
 
-    btn.onclick = () => {
-      if (!running) {
-        rec.start();
-        running = true;
-        btn.textContent = '停止する';
-        status.textContent = '🎤 聞き取り中...（イヤホン推奨）';
-      } else {
-        rec.stop();
-        running = false;
-        btn.textContent = '開始する';
-        status.textContent = '停止しました';
+    if (!SpeechRecognition || !window.speechSynthesis) {
+      status.textContent = 'このブラウザは音声認識または音声読み上げに対応していません（Chrome / Edge をお試しください）。';
+      btn.disabled = true;
+    } else {
+      const rec = new SpeechRecognition();
+      rec.lang = 'ja-JP';
+      rec.continuous = true;
+      rec.interimResults = true;
+
+      let running = false;
+      let speaking = false;
+      let restartTimer = null;
+
+      function clearRestartTimer() {
+        if (restartTimer) {
+          clearTimeout(restartTimer);
+          restartTimer = null;
+        }
       }
-    };
 
-    rec.onresult = (e) => {
-      const text = e.results[e.results.length - 1][0].transcript;
-      log.textContent = text;
-      const uttr = new SpeechSynthesisUtterance(text);
-      uttr.lang = 'ja-JP';
-      uttr.pitch = 1.2; // 声の高さ（0.5〜2.0で調整可）
-      uttr.rate = 1.1;  // 話す速さ
-      speechSynthesis.speak(uttr);
-    };
+      function safeStart() {
+        clearRestartTimer();
+        if (!running || speaking) return;
+        try {
+          rec.start();
+          status.textContent = '🎤 聞き取り中...（イヤホン推奨）';
+        } catch (err) {
+          // すでに開始済みの場合などの例外を無視
+        }
+      }
 
-    rec.onend = () => { if (running) rec.start(); };
+      function speakText(text) {
+        const trimmed = text.trim();
+        if (!trimmed) return;
+
+        window.speechSynthesis.cancel();
+        speaking = true;
+        clearRestartTimer();
+        try {
+          rec.stop();
+        } catch (err) {}
+
+        const uttr = new SpeechSynthesisUtterance(trimmed);
+        uttr.lang = 'ja-JP';
+        uttr.pitch = 1.2; // 声の高さ（0.5〜2.0で調整可）
+        uttr.rate = 1.1;  // 話す速さ
+
+        const finishSpeak = () => {
+          speaking = false;
+          if (running) {
+            status.textContent = '🎤 聞き取り再開準備中...';
+            restartTimer = setTimeout(safeStart, 200);
+          }
+        };
+
+        uttr.onend = finishSpeak;
+        uttr.onerror = finishSpeak;
+
+        status.textContent = '🔊 読み上げ中...';
+        window.speechSynthesis.speak(uttr);
+      }
+
+      btn.onclick = () => {
+        if (!running) {
+          running = true;
+          btn.textContent = '停止する';
+          finalLog.textContent = '';
+          interimLog.textContent = '';
+          safeStart();
+        } else {
+          running = false;
+          speaking = false;
+          clearRestartTimer();
+          window.speechSynthesis.cancel();
+          try {
+            rec.stop();
+          } catch (err) {}
+          btn.textContent = '開始する';
+          status.textContent = '停止しました';
+        }
+      };
+
+      rec.onresult = (e) => {
+        if (!running || speaking) return;
+
+        let interimText = '';
+        let newFinalText = '';
+
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const transcript = e.results[i][0].transcript;
+          if (e.results[i].isFinal) {
+            newFinalText += transcript;
+          } else {
+            interimText += transcript;
+          }
+        }
+
+        interimLog.textContent = interimText;
+
+        if (newFinalText.trim()) {
+          finalLog.textContent = newFinalText.trim();
+          interimLog.textContent = '';
+          speakText(newFinalText);
+        }
+      };
+
+      rec.onerror = (e) => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          running = false;
+          btn.textContent = '開始する';
+          status.textContent = 'マイクの使用が許可されていません。ブラウザの設定を確認してください。';
+        } else if (e.error === 'no-speech') {
+          status.textContent = '無音が続いています。マイクに向かって話しかけてみてください。';
+        } else if (e.error !== 'aborted') {
+          status.textContent = '認識エラー: ' + e.error;
+        }
+      };
+
+      rec.onend = () => {
+        if (running && !speaking) {
+          restartTimer = setTimeout(safeStart, 150);
+        }
+      };
+    }
   </script>
 </body>
 </html>
