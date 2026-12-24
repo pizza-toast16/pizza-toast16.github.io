@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>超軽量ボイチェン（入力デバイス選択＋音声＆テキスト）</title>
+  <title>超軽量ボイチェン（単語登録＋ショートカット対応）</title>
 </head>
-<body style="font-family: sans-serif; padding: 20px; max-width: 640px; margin: 0 auto;">
+<body style="font-family: sans-serif; padding: 20px; max-width: 720px; margin: 0 auto;">
   <h2>🎤 音声＆テキスト読み上げ</h2>
 
   <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
@@ -55,6 +55,31 @@
     </div>
   </div>
 
+  <div style="margin-top: 16px; padding: 12px; border: 1px solid #ccc; border-radius: 8px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <strong style="font-size: 15px;">📌 よく使う単語・定型文＆ショートカット</strong>
+      <div style="display: flex; gap: 6px;">
+        <button id="exportPresetsBtn" type="button" style="font-size: 12px; padding: 4px 8px; cursor: pointer;">JSONコピー</button>
+        <button id="importPresetsBtn" type="button" style="font-size: 12px; padding: 4px 8px; cursor: pointer;">JSON読込</button>
+      </div>
+    </div>
+    <p style="font-size: 12px; color: #666; margin: 6px 0 10px;">
+      入力欄にカーソルがない状態でショートカットを押すとすぐ読み上げます。「キーを押して登録」を使うと実際のキーの組み合わせを記録できます。
+    </p>
+
+    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;">
+      <input id="presetPhrase" type="text" placeholder="登録する単語・文（例: お疲れ様です）"
+        style="flex: 2; min-width: 180px; font-size: 14px; padding: 7px 9px;">
+      <input id="presetShortcut" type="text" readonly placeholder="ショートカット未設定"
+        style="width: 150px; font-size: 13px; padding: 7px 9px; background: #f8f8f8;">
+      <button id="captureKeyBtn" type="button" style="font-size: 13px; padding: 7px 10px; cursor: pointer;">キーを押して登録</button>
+      <button id="clearKeyBtn" type="button" style="font-size: 13px; padding: 7px 8px; cursor: pointer;">解除</button>
+      <button id="addPresetBtn" type="button" style="font-size: 14px; padding: 7px 14px; cursor: pointer; font-weight: bold;">追加</button>
+    </div>
+
+    <div id="presetList" style="display: grid; gap: 8px;"></div>
+  </div>
+
   <div style="margin-top: 16px; padding: 12px; border: 1px solid #ccc; border-radius: 8px; min-height: 80px;">
     <div style="font-size: 12px; color: #666;">確定したテキスト（読み上げ対象）</div>
     <p id="finalLog" style="font-size: 20px; font-weight: bold; margin: 6px 0 12px;"></p>
@@ -64,7 +89,9 @@
   </div>
 
   <script>
+    const STORAGE_KEY = 'light_voice_changer_presets_v1';
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
     const btn = document.getElementById('btn');
     const stopSpeakBtn = document.getElementById('stopSpeakBtn');
     const speakBtn = document.getElementById('speakBtn');
@@ -80,11 +107,260 @@
     const finalLog = document.getElementById('finalLog');
     const interimLog = document.getElementById('interimLog');
 
+    const presetPhraseInput = document.getElementById('presetPhrase');
+    const presetShortcutInput = document.getElementById('presetShortcut');
+    const captureKeyBtn = document.getElementById('captureKeyBtn');
+    const clearKeyBtn = document.getElementById('clearKeyBtn');
+    const addPresetBtn = document.getElementById('addPresetBtn');
+    const presetListEl = document.getElementById('presetList');
+    const exportPresetsBtn = document.getElementById('exportPresetsBtn');
+    const importPresetsBtn = document.getElementById('importPresetsBtn');
+
     let running = false;
     let speaking = false;
     let restartTimer = null;
     let rec = null;
     let monitorStream = null;
+    let capturingKey = false;
+    let pendingShortcut = '';
+    let editingShortcutId = null;
+
+    const defaultPresets = [
+      { id: 'p-1', text: '了解です', shortcut: 'Alt+1' },
+      { id: 'p-2', text: 'ありがとうございます', shortcut: 'Alt+2' },
+      { id: 'p-3', text: 'ちょっと待ってください', shortcut: 'Alt+3' }
+    ];
+
+    function loadPresets() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return [...defaultPresets];
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [...defaultPresets];
+      } catch (err) {
+        return [...defaultPresets];
+      }
+    }
+
+    let presets = loadPresets();
+
+    function savePresets() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(presets));
+      } catch (err) {}
+    }
+
+    function normalizeKeyName(key) {
+      if (key === ' ') return 'Space';
+      if (key.length === 1) return key.toUpperCase();
+      return key;
+    }
+
+    function formatShortcutFromEvent(e) {
+      const mainKey = normalizeKeyName(e.key);
+      if (['Control', 'Alt', 'Shift', 'Meta', 'Process', 'Unidentified'].includes(mainKey)) {
+        return null;
+      }
+      const parts = [];
+      if (e.ctrlKey) parts.push('Ctrl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      if (e.metaKey) parts.push('Meta');
+      parts.push(mainKey);
+      return parts.join('+');
+    }
+
+    function renderPresets() {
+      presetListEl.innerHTML = '';
+      if (presets.length === 0) {
+        const empty = document.createElement('div');
+        empty.style.fontSize = '13px';
+        empty.style.color = '#777';
+        empty.textContent = '登録された単語はまだありません。上のフォームから追加できます。';
+        presetListEl.appendChild(empty);
+        return;
+      }
+
+      presets.forEach((item) => {
+        const row = document.createElement('div');
+        row.style.cssText = 'display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; flex-wrap: wrap;';
+
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.textContent = '▶ 読み上げ';
+        playBtn.style.cssText = 'font-size: 13px; padding: 5px 10px; cursor: pointer;';
+        playBtn.onclick = () => speakText(item.text, false);
+
+        const textSpan = document.createElement('span');
+        textSpan.textContent = item.text;
+        textSpan.style.cssText = 'flex: 1; min-width: 120px; font-size: 15px; font-weight: bold;';
+
+        const keyBadge = document.createElement('span');
+        keyBadge.textContent = item.shortcut ? `キー: ${item.shortcut}` : 'キー未設定';
+        keyBadge.style.cssText = 'font-size: 12px; padding: 3px 8px; border-radius: 4px; background: #eee; color: #333;';
+
+        const assignBtn = document.createElement('button');
+        assignBtn.type = 'button';
+        assignBtn.textContent = editingShortcutId === item.id ? 'キー待機中...' : 'キー変更';
+        assignBtn.style.cssText = 'font-size: 12px; padding: 5px 8px; cursor: pointer;';
+        assignBtn.onclick = () => {
+          capturingKey = false;
+          captureKeyBtn.textContent = 'キーを押して登録';
+          editingShortcutId = editingShortcutId === item.id ? null : item.id;
+          renderPresets();
+        };
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.textContent = '削除';
+        delBtn.style.cssText = 'font-size: 12px; padding: 5px 8px; cursor: pointer;';
+        delBtn.onclick = () => {
+          if (editingShortcutId === item.id) editingShortcutId = null;
+          presets = presets.filter((p) => p.id !== item.id);
+          savePresets();
+          renderPresets();
+        };
+
+        row.appendChild(playBtn);
+        row.appendChild(textSpan);
+        row.appendChild(keyBadge);
+        row.appendChild(assignBtn);
+        row.appendChild(delBtn);
+        presetListEl.appendChild(row);
+      });
+    }
+
+    captureKeyBtn.onclick = () => {
+      editingShortcutId = null;
+      capturingKey = !capturingKey;
+      captureKeyBtn.textContent = capturingKey ? 'キーを押してください...' : 'キーを押して登録';
+      renderPresets();
+    };
+
+    clearKeyBtn.onclick = () => {
+      pendingShortcut = '';
+      presetShortcutInput.value = '';
+      capturingKey = false;
+      captureKeyBtn.textContent = 'キーを押して登録';
+    };
+
+    addPresetBtn.onclick = () => {
+      const phrase = presetPhraseInput.value.trim();
+      if (!phrase) {
+        alert('登録する単語や文を入力してください。');
+        return;
+      }
+      if (pendingShortcut) {
+        const dup = presets.find((p) => p.shortcut === pendingShortcut);
+        if (dup) {
+          dup.shortcut = '';
+        }
+      }
+      presets.push({
+        id: 'p-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        text: phrase,
+        shortcut: pendingShortcut
+      });
+      presetPhraseInput.value = '';
+      pendingShortcut = '';
+      presetShortcutInput.value = '';
+      capturingKey = false;
+      captureKeyBtn.textContent = 'キーを押して登録';
+      savePresets();
+      renderPresets();
+    };
+
+    presetPhraseInput.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        addPresetBtn.click();
+      }
+    };
+
+    exportPresetsBtn.onclick = async () => {
+      const json = JSON.stringify(presets, null, 2);
+      try {
+        await navigator.clipboard.writeText(json);
+        alert('単語・ショートカット設定をJSONとしてクリップボードにコピーしました。');
+      } catch (err) {
+        prompt('以下をコピーして保存してください:', json);
+      }
+    };
+
+    importPresetsBtn.onclick = () => {
+      const raw = prompt('読み込むJSONを貼り付けてください:');
+      if (!raw) return;
+      try {
+        const imported = JSON.parse(raw);
+        if (!Array.isArray(imported)) throw new Error('配列ではありません');
+        presets = imported
+          .filter((x) => x && typeof x.text === 'string' && x.text.trim())
+          .map((x, i) => ({
+            id: typeof x.id === 'string' ? x.id : `imp-${Date.now()}-${i}`,
+            text: x.text.trim(),
+            shortcut: typeof x.shortcut === 'string' ? x.shortcut : ''
+          }));
+        savePresets();
+        renderPresets();
+        alert('読み込みが完了しました。');
+      } catch (err) {
+        alert('JSONの形式が正しくありません。');
+      }
+    };
+
+    window.addEventListener('keydown', (e) => {
+      if (editingShortcutId) {
+        e.preventDefault();
+        if (e.key === 'Escape') {
+          editingShortcutId = null;
+          renderPresets();
+          return;
+        }
+        const combo = formatShortcutFromEvent(e);
+        if (!combo) return;
+        presets.forEach((p) => {
+          if (p.shortcut === combo && p.id !== editingShortcutId) {
+            p.shortcut = '';
+          }
+        });
+        const target = presets.find((p) => p.id === editingShortcutId);
+        if (target) {
+          target.shortcut = combo;
+        }
+        editingShortcutId = null;
+        savePresets();
+        renderPresets();
+        return;
+      }
+
+      if (capturingKey) {
+        e.preventDefault();
+        if (e.key === 'Escape') {
+          capturingKey = false;
+          captureKeyBtn.textContent = 'キーを押して登録';
+          return;
+        }
+        const combo = formatShortcutFromEvent(e);
+        if (!combo) return;
+        pendingShortcut = combo;
+        presetShortcutInput.value = combo;
+        capturingKey = false;
+        captureKeyBtn.textContent = 'キーを押して登録';
+        return;
+      }
+
+      const activeTag = document.activeElement ? document.activeElement.tagName : '';
+      const isTyping = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) || (document.activeElement && document.activeElement.isContentEditable);
+      if (isTyping) return;
+
+      const combo = formatShortcutFromEvent(e);
+      if (!combo) return;
+      const matched = presets.find((p) => p.shortcut === combo);
+      if (matched) {
+        e.preventDefault();
+        speakText(matched.text, false);
+      }
+    }, true);
 
     pitchInput.oninput = () => { pitchVal.textContent = pitchInput.value; };
     rateInput.oninput = () => { rateVal.textContent = rateInput.value; };
@@ -313,6 +589,7 @@
       };
     }
 
+    renderPresets();
     refreshInputDevices(false);
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', () => refreshInputDevices(false));
