@@ -64,7 +64,7 @@
       </div>
     </div>
     <p style="font-size: 12px; color: #666; margin: 6px 0 10px;">
-      入力欄にカーソルがない状態でショートカットを押すとすぐ読み上げます。「キーを押して登録」を使うと実際のキーの組み合わせを記録できます。
+      入力欄にフォーカスしていても、<code>Alt+1</code> などの修飾キー付きショートカットは反応します（単体キーは入力欄外で有効）。
     </p>
 
     <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px;">
@@ -309,6 +309,8 @@
     };
 
     window.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+
       if (editingShortcutId) {
         e.preventDefault();
         if (e.key === 'Escape') {
@@ -351,7 +353,10 @@
 
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
       const isTyping = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) || (document.activeElement && document.activeElement.isContentEditable);
-      if (isTyping) return;
+      const hasModifier = e.altKey || e.ctrlKey || e.metaKey;
+
+      // 入力欄にフォーカス中は Alt / Ctrl / Meta 付きのショートカットのみ発動
+      if (isTyping && !hasModifier) return;
 
       const combo = formatShortcutFromEvent(e);
       if (!combo) return;
